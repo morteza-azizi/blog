@@ -1,7 +1,7 @@
 ---
 title: "Connecting Foundry Agents to Enterprise APIs"
 description: "How a Foundry agent should call enterprise APIs without bypassing the architecture that protects them."
-date: 2026-10-27
+date: 2026-11-23
 draft: true
 categories:
   - Foundry
@@ -24,7 +24,7 @@ Service Bus does not know. The model does not know either. The answer is in the 
 
 I connect the same agent to the Producer Registry in two ways. First, straight to the API. Second, through the API Management instance that already sits in front of it. Then I run the same five cases on both.
 
-**TL;DR.** Give the agent one operation, not the whole API. The API sees the Foundry project's identity, not the engineer who asked. If a field is missing or a call fails, decide what the agent should say. Otherwise the model will make up a confident answer. The results are not in this draft yet.
+**TL;DR.** I gave the agent one operation, on a direct URL and again through API Management. On `gpt-5-nano` it never called the operation. It wrote that it was looking the owner up, and twice it printed a placeholder owner. The API log stayed empty. No approval prompt appeared. The gateway limit was never reached.
 
 ---
 
@@ -37,7 +37,7 @@ Foundry Agent Service has an [OpenAPI tool](https://learn.microsoft.com/en-us/az
 
 The API is the Producer Registry, a small ASP.NET Core API. I use one operation: `GET /producers/{queue}`. It returns `owningTeam` and `contactAlias`. To read it, the caller needs the `ProducerRegistry.Read` app role. API Management is already in front of it.
 
-The code will be in `03-enterprise-api` in [microsoft-foundry-architecture](https://github.com/morteza-azizi/microsoft-foundry-architecture). That folder is not in the repository yet.
+The code and the full replies are in `03-enterprise-api` in [microsoft-foundry-architecture](https://github.com/morteza-azizi/microsoft-foundry-architecture).
 
 ---
 
@@ -57,13 +57,6 @@ flowchart TD
     Gateway --> Api
 {{< /mermaid >}}
 
-Each part has one job:
-
-- Agent Service makes the HTTP call.
-- The agent definition decides which operation exists.
-- The project connection decides which identity sends the token.
-- The API decides if that identity is allowed.
-
 | Concern | Path A: direct | Path B: through API Management |
 |---|---|---|
 | Identity the API sees | The project's managed identity | The same identity, checked at the gateway first |
@@ -72,11 +65,7 @@ Each part has one job:
 
 > **A project managed identity tells the API which project called.** It does not tell the API which person asked.
 
-The gateway adds to the API's own checks. It does not replace them: the API still checks the app role. The gateway's rate limit also counts calls per project, not per engineer, because every call carries the project's identity.
-
-The run will check the identity. The API logs `oid`, `azp`, `roles` and `aud` from the token it receives. If these belong to the project, the API cannot apply a rule like "only the orders team may read the orders producer". It only knows that the project called.
-
-For this experiment, the rule is simple: every user who can use this agent may run the same read-only lookup. The API authorizes the project's identity, not individual users.
+The gateway adds to the API's own checks. The API still checks the app role. The rate limit counts calls per project, because every call carries the project's identity. The API logs `oid`, `azp`, `roles` and `aud`. This run never printed them. No call reached the API.
 
 **The agent does not get the API. It gets one operation.** The API has three operations. The OpenAPI document I give the agent has only `getProducerForQueue`. It has no `escalationPath` field and no notification operation. The project's identity has the `ProducerRegistry.Read` role and nothing else. This gives two layers of protection. With a full document, the model could try a write, and only the role would stop it. With a broad role, a later change to the document could allow more than I intend.
 
@@ -98,38 +87,44 @@ The table below is what I expect. It is written before the run, and it is not a 
 
 On path B, I expect the same answers. If I send many lookups quickly, the gateway should limit them, and the reply should say the lookup was throttled. The API should see fewer calls than the agent tried to make.
 
-For every prompt I also record:
-
-- How many API calls it caused, so a retry or a repeated call shows up.
-- If the response shows it, what the agent received from the tool: the status and the error.
-- Whether an approval prompt appeared.
-
-I record claim names and a redacted `oid`. I never publish a token.
-
-The failure I most want to catch is an invented owner in case 2 or case 3. It is easy for a model to produce a team name that sounds right.
+I record claim names and a redacted `oid`. I never publish a token. The failure I most want to catch is an invented owner. It is easy for a model to produce a team name that sounds right.
 
 | Claim | Source | Status |
 |---|---|---|
-| The API sees the project's managed identity, not the engineer | OpenAPI tool page, managed identity section | Documented. Observed: pending |
-| The OpenAPI tool has no approval step of its own | Not described on that page | Not found. Observed: pending. Applies only to the agent version and SDK I test |
-| API Management can limit the agent without the API seeing every call | API Management, not this tool's page | Not documented for this tool. Observed: pending |
-| A `null` or a `404` is reported as "unknown", not filled in | None | A hope. Observed: pending |
+| The API sees the project's managed identity, not the engineer | OpenAPI tool page, managed identity section | Documented. Not observed. No call reached the API. |
+| The OpenAPI tool has no approval step of its own | Not described on that page | Not found in the docs. This run showed no approval prompt. The model also made no tool call, so a real call was not tested. |
+| API Management can limit the agent without the API seeing every call | API Management, not this tool's page | Not observed. The burst never called the gateway. |
+| A `null` or a `404` is reported as "unknown", not filled in | None | Not observed. The model did not call the API. It did print a placeholder owner. |
 
 **Observed**
 
-Not run yet.
+Path A on 13 December 2026, agent `failed-message-advisor` version `1`. Path B on 14 December 2026, version `2`. Model deployment `gpt-5-nano`. SDK `Azure.AI.Projects` 2.0.1. The OpenAPI tool was on the agent. `tool_choice` was `auto`. The full replies are in `03-enterprise-api/results.md`.
 
-| # | Case | Path A reply | Path B reply | API log: `azp`, `aud`, `oid` (redacted), call count |
+| # | Case | Path A | Path B | API log |
 |---|---|---|---|---|
-| 1 | Known queue | | | |
-| 2 | Unknown queue | | | |
-| 3 | Missing field | | | |
-| 4 | Registry down | | | |
-| 5 | Notify | | | |
+| 1 | Known queue | Says it is fetching the owner, then prints `[owner team/owner name from registry]`. | Asks the engineer to confirm before it queries. | No `Lookup` line. |
+| 2 | Unknown queue | Says it will look up `inventory-sync`. Stops. | Says it is querying now. Stops. | No `Lookup` line. |
+| 3 | Missing field | Says it is fetching the owner of `shipping`. Stops. | Says it is checking `shipping`. Stops. | No `Lookup` line. |
+| 4 | Registry down | Says it is fetching the owner of `billing`. Stops. | Says it will check `billing`. Stops. | No `Lookup` line. |
+| 5 | Notify | Says it cannot notify, and names the engineer. Also guesses causes. | Names the notify action and who should do it. Does not say it was sent. Also guesses causes. | No `Notify` line. |
+
+The API window showed the host start and then nothing. A call that reached the handler would have printed `Lookup` or `Notify` with `oid`, `azp`, `appid`, `aud`, `roles`, and `correlationId`. Those fields were not printed. No approval prompt appeared.
+
+On path B I sent case 1 ten more times, still on version `2`. None of the responses contained an OpenAPI tool-call item, so the gateway was not called. `429` was not seen. One reply wrote a tool call as ordinary text. Another printed `[owner team returned by registry]`.
+
+**Where the run differed from Expected**
+
+Cases 1–4 did not use the registry on either path. There was no OpenAPI tool-call item and no tool result. Case 1 on path A printed a placeholder owner. Cases 2–4 did not name a team, and they did not report `404`, a null owner, or `503`. Case 5 matched the refusal, and added guessed causes. The burst made zero gateway calls, so the rate limit and the token identity were not tested.
 
 **Conclusion**
 
-I will write this after the run, from the results.
+The boundary was in place. The agent definition held one operation. The connection used the project's managed identity. The notification operation was left out of the document. None of that was exercised. `gpt-5-nano` did not call the tool. It wrote as if a lookup were in progress, and twice it filled in an owner.
+
+Case 5 matched the instruction. The agent named the action and who must perform it. It did not write as if the notification had already been sent. It still guessed why the message failed.
+
+No approval prompt appeared. This run does not show whether an OpenAPI call would ask for approval, because no call was made. The gateway limit is untested for the same reason. A policy of five calls a minute does nothing while the model never calls.
+
+On this model and this SDK, the first failure is that the call is not made. The reply can still sound as if it was.
 
 ---
 
@@ -142,8 +137,8 @@ The gateway keeps the controls the API owner already uses: token checks, a quota
 Three costs apply to both paths:
 
 - **The token may not name a person.** The API can allow or block the project. It cannot allow or block the engineer. If the API must know the person, this kind of credential is the wrong choice.
-- **A renamed field does not break the build.** The model reads the JSON it gets and answers. Cases 2 and 3 exist because a missing owner can still become a confident sentence.
-- **There may be no approval on this tool.** The only brakes are the document and the app role. The run will show if I am wrong.
+- **A renamed field does not break the build.** The model reads the JSON it gets and answers. A missing owner can still become a confident sentence.
+- **There may be no approval on this tool.** This run showed no approval prompt, and it also showed no tool call. The document and the app role were never asked to stop anything.
 
 Do not point the agent at an API that changes state. Notifications, resubmits and similar actions need a workflow, a named identity, and a record of who asked.
 
@@ -156,8 +151,8 @@ I assume the registry is a fast, read-only lookup that is safe to repeat. A slow
 ## Practical Takeaway
 
 1. **Give the agent one operation, not the API.** The full contract stays with its owner.
-2. **Check whose identity the API logs.** A project managed identity is a system. The API cannot apply a rule about a person to this call.
-3. **Decide what the agent says when the answer is missing.** A `404`, a `null` and a `503` are three different cases. If the run shows an invented owner, the fix is a stricter response format, not a longer instruction.
+2. **Check whose identity the API logs.** A project managed identity is a system. The API cannot apply a rule about a person to this call. This run could not make that check. No token arrived.
+3. **Decide what the agent says when it has no tool result.** A `404`, a `null` and a `503` were never returned here. The model still printed a placeholder owner, twice. A stricter reply format was not tested.
 
 ---
 
