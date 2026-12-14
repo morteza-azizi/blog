@@ -1,7 +1,7 @@
 ---
 title: "Connecting Foundry Agents to Enterprise APIs"
 description: "How a Foundry agent should call enterprise APIs without going around the architecture that protects them."
-date: 2026-12-15
+date: 2026-12-14
 draft: false
 categories:
   - Foundry
