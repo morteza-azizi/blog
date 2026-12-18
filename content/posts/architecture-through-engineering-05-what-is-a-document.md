@@ -1,7 +1,8 @@
 ---
 title: "What Is a Document?"
+description: "A file on disk is not a document. Part 5 names what this system keeps after ingestion: identity, metadata, and a status."
 date: 2026-09-14
-draft: true
+draft: false
 series:
   - Architecture Through Engineering
 

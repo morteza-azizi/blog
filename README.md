@@ -6,7 +6,7 @@ Writing about software architecture, distributed systems, .NET, and Azure integr
 
 Two series are underway:
 
-- **Architecture Through Engineering** — architecture learned by building a RAG system. Six articles are published. Later parts are still drafts.
+- **Architecture Through Engineering** — architecture learned by building a RAG system. Seven articles are published. Later parts are still drafts.
 - **Microsoft Foundry** — from a prompt agent toward enterprise architecture. The first two articles are published: the agent boundary, and an MCP server. The remaining parts are drafts.
 
 ## Content
