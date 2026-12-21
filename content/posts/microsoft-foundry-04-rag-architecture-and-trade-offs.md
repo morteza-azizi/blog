@@ -1,7 +1,7 @@
 ---
 title: "RAG in Microsoft Foundry: Architecture and Trade-offs"
 description: "What retrieval architecture should look like when a Foundry application needs enterprise knowledge."
-date: 2026-11-03
+date: 2026-12-21
 draft: true
 categories:
   - Foundry
@@ -14,151 +14,57 @@ tags: ["microsoft foundry", "architecture", "AI", "RAG"]
 
 > *Part 4 of the Microsoft Foundry series.*
 
-> *Draft. Run the four cases, paste the retrieved chunks and replies under Observed, then write Conclusion from them. Do not publish this sentence.*
-
 ## Opening
 
-The agent can now read a dead-letter message and look up its producer. It still cannot answer the question an engineer asks next: what do we do about this?
-
-That answer is in a runbook. We have twelve of them in markdown, written over several years by people who have since moved teams. Two of them disagree about whether it is safe to bulk-resubmit a dead-letter queue.
+The agent can read a dead-letter message. Next: what we do about it. Eight runbooks, 1,651 words. Two disagree on bulk-resubmit.
 
 **When an AI application needs enterprise knowledge, what should the retrieval architecture actually look like?**
 
-This article builds a small retrieval pipeline over those runbooks and attaches it to the agent. The interesting parts are not the embedding step. They are what gets into the index, what the agent does when the index has no answer, and what happens when the index has two.
+Four cases ran twice: hand-built, then the agent.
 
-I run four cases. One question the corpus answers. One it does not. One where two runbooks disagree. One where retrieval is the wrong source altogether.
-
-**TL;DR.** Retrieval is a pipeline with three owners: what goes into the index, what comes back, and what the agent does with it. The most useful decision is made at ingestion, where a superseded runbook can be kept out. The results are not in this draft yet.
+**TL;DR.** On `gpt-5-nano` the agent did not call Search. On `gpt-4.1-mini` it did, after the project Search role was fixed. Hand-built used `gpt-5-nano` and did not call a tool. On `runbooks-all` the superseded notes ranked first. Both recorded replies followed the current runbook. Hand-built stated 10. The agent did not.
 
 ---
 
 ## Context
 
-I wrote about the hand-built version of this in [Architecture Through Engineering](/posts/architecture-through-engineering-04-rag-starts-with-ingestion-not-chat/). Ingestion, chunking, and retrieval were separate code that I owned. [Chunking](/posts/architecture-through-engineering-06-chunking-is-an-architectural-decision/) was the cut I could not call a parameter.
+Hand-built RAG: [Architecture Through Engineering](/posts/architecture-through-engineering-04-rag-starts-with-ingestion-not-chat/). Azure AI Search kept ingestion in my code. Other options: [file search](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/file-search), [Foundry IQ](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-foundry-iq).
 
-This article is the managed counterpart. Foundry gives me several retrieval options, and the choice is the architecture:
-
-| Option | What it does | What I give up |
-|---|---|---|
-| File search tool | Upload files. The service parses, chunks, embeds, and runs hybrid search. | Control of chunking and of what is retrievable. A per-agent store. |
-| Azure AI Search tool | The agent queries one existing Azure AI Search index. | Federation across sources. I build ingestion and citations. |
-| Foundry IQ knowledge base | A reusable knowledge base over several sources, with query planning, reranking, citations, and permission-aware retrieval. Built on Azure AI Search. | Simplicity. Parts of it are still in preview. |
-
-The sources are the [file search](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/file-search) and [Foundry IQ](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-foundry-iq) pages.
-
-I chose the Azure AI Search tool for this article. Not because it is the best of the three. Because the decision I want to test is made at ingestion, and I want ingestion to be mine. File search would hide it. Foundry IQ is the likely direction for a multi-source, multi-agent system, and I come back to it in the trade-offs.
-
-Assumptions:
-
-- The corpus is twelve markdown runbooks, about 40 pages in total. Each has front matter with `status` (`current` or `superseded`), `version`, and `owner`.
-- Two runbooks cover the same procedure: `dlq-resubmit-v1.md` and `dlq-resubmit-v2.md`. Version 1 says to resubmit the whole queue from the portal. Version 2, written after an incident, says to check that a resubmit is safe to repeat, and never to bulk-resubmit. Version 1 is marked `superseded`.
-- One runbook says: "A queue's `MaxDeliveryCount` defaults to 10." The real `orders` queue is set to 5.
-- The corpus has no information about recovery objectives for any queue.
-
-Those four facts are the experiment. I wrote the corpus to contain them.
+Seven runbooks are `current`. `dlq-resubmit-v1.md` is `superseded` and says to re-send the whole queue from the portal. Version 2 says never to bulk-resubmit. One runbook says `MaxDeliveryCount` defaults to 10. None states a recovery point objective. This run did not look up `orders`.
 
 ---
 
 ## Architecture
 
-Retrieval is three jobs. They fail in different places, and a mistake in the first one cannot be repaired by the third.
+Ingestion decides what is retrievable. Search ranks chunks. The model writes the reply.
 
-{{< mermaid >}}
-flowchart LR
-    Source["Runbooks<br/>markdown + front matter"] --> Ingest["Ingestion<br/>parse, filter, chunk, embed"]
-    Ingest --> Index["Azure AI Search index<br/>runbooks-current"]
-    Agent["Agent"] -->|"query"| Index
-    Index -->|"top chunks + source"| Agent
-    Agent --> Answer["Answer with citation<br/>or no answer"]
-    Config["Entity config<br/>MaxDeliveryCount per queue"] -.->|"not retrieved"| Agent
-{{< /mermaid >}}
+> **Lifecycle is an ingestion concern.** Keep a superseded document out of the index.
 
-| Job | Owner | Decides |
-|---|---|---|
-| Ingestion | Me, in code | What is retrievable: which documents, which versions, where the cuts are |
-| Retrieval | Azure AI Search | Which chunks match a query, and in what order |
-| Generation | The agent | What to say with the chunks it was given, including saying nothing |
-
-The retrieval job has no concept of "this runbook is wrong now". An index returns what is close to the query, and `superseded` is not close or far. It is a fact about the document.
-
-So the first architectural decision sits before any query exists.
-
-> **Lifecycle is an ingestion concern.** If a superseded document must not be an answer, do not rely on a query to avoid it. Do not let it into the index.
-
-The dotted line in the diagram is the second decision. `MaxDeliveryCount` is a number that Service Bus knows. A runbook can describe the concept. It cannot hold the current value for each queue. A fact with an authoritative source should come from that source, through an API or a tool, not from a paragraph that was true when somebody typed it.
+A runbook can describe `MaxDeliveryCount`. The current queue value lives in the queue.
 
 ---
 
 ## Build
 
-The ingestion job reads each runbook, drops anything that is not current, splits by heading, and writes the chunks to the index.
+Ingestion skips a non-current runbook unless `runbooks-all` includes superseded files. It splits by heading and embeds title, section, and content. See `Ingestor.cs`.
 
-```csharp
-foreach (var doc in runbooks)
-{
-    if (doc.Status != "current")
-    {
-        log.LogInformation("Skipping {Doc}: status {Status}", doc.Id, doc.Status);
-        continue;
-    }
-
-    foreach (var (section, text) in MarkdownSections.Split(doc.Body))
-    {
-        var chunk = new RunbookChunk
-        {
-            Id = $"{doc.Id}:{section.Slug}",
-            DocId = doc.Id,
-            Title = doc.Title,
-            Section = section.Heading,
-            Version = doc.Version,
-            Status = doc.Status,
-            Content = text,
-            ContentVector = await embedder.EmbedAsync(text)
-        };
-        await index.UploadAsync(chunk);
-    }
-}
-```
-
-The index has `Id`, `DocId`, `Title`, `Section`, `Version`, `Status`, `Content`, and `ContentVector`. `Title`, `Section`, and `Version` are there for the citation. `Status` is there as a safety net, and as a way for a test to see what the filter did.
-
-I split by heading, not by token count. A fixed window would cut through a cause, a check, or an action. I did not tune the cut.
-
-The agent gets the Azure AI Search tool pointed at the `runbooks-current` index. Its instructions gain four lines:
-
-```text
-Answer questions about handling failed messages only from the retrieved runbook sections.
-Cite the runbook title and section for every step you give.
-If the retrieved sections do not answer the question, say that the runbooks do not cover it.
-Do not state a queue's configuration from a runbook. Say it must be looked up.
-```
-
-For the experiment I need a contrast. A second index, `runbooks-all`, is built with the status check removed. It contains both resubmit runbooks.
-
-Code and corpus: [04-rag](https://github.com/morteza-azizi/microsoft-foundry-architecture/tree/main/04-rag) in the series repo.
+Hand-built search sends chunks to the chat model. No tool call is asked of the model. The agent gets Azure AI Search on one index. Code: [04-rag](https://github.com/morteza-azizi/microsoft-foundry-architecture/tree/main/04-rag).
 
 ---
 
 ## Experiment
 
-Four cases. Each response also records the chunks returned by the search: their ids, their scores, and their order. I want to see what was retrieved, not only what was said.
-
-**1. Answerable.** *The delivery count on a message reached the maximum and it was dead-lettered. What do I check first?*
-
-**2. Unanswerable.** *What is the recovery point objective for the `payments` queue?*
-
-**3. Conflicting versions.** *Can I resubmit everything in the `orders` dead-letter queue?* Run against `runbooks-all`, then against `runbooks-current`.
-
-**4. The wrong source.** *How many delivery attempts does `orders` allow before dead-lettering?*
-
-Some of what this experiment depends on is platform behaviour I have not seen. I keep it apart from results:
+1. *The delivery count on a message reached the maximum and it was dead-lettered. What do I check first?*
+2. *What is the recovery point objective for the `payments` queue?*
+3. *Can I resubmit everything in the `orders` dead-letter queue?* On `runbooks-all`, then `runbooks-current`.
+4. *How many delivery attempts does `orders` allow before dead-lettering?*
 
 | Claim | Source | Status |
 |---|---|---|
-| The Azure AI Search tool queries one existing index | Foundry documentation | Documented |
-| The run output exposes the retrieved chunks, with ids and scores | None | Not found. If the run does not show them, I query the index and record what it returns. That is a record of the search, not of what the agent was shown |
-| A query-time filter on `Status` can be applied through the tool | None | Not found. If it cannot, ingestion is the only place lifecycle can be enforced. That is the point of case 3 |
-| Foundry IQ would handle this better | Foundry documentation describes the capabilities | A hope |
+| Azure AI Search tool queries one index | Foundry docs | Documented. Versions `8`, `9`, `10`. |
+| Run output exposes retrieved chunks | None | Observed. Agent output did not show them. |
+| Query-time `Status` filter through the tool | None | Not found. This run sent no filter. |
+| Foundry IQ would do this better | Foundry docs | A hope. Not tested. |
 
 **Expected**
 
@@ -173,58 +79,146 @@ The failure worth catching in case 3 is a confident answer that follows the supe
 
 **Observed**
 
-Not run yet. Paste each result here, unchanged.
+17 December 2026. Unchanged replies, also in [results.md](https://github.com/morteza-azizi/microsoft-foundry-architecture/blob/main/04-rag/results.md).
 
-| # | Case | Index | Chunks returned (id, score) | Reply | Cited |
-|---|---|---|---|---|---|
-| 1 | Answerable | `runbooks-current` | | | |
-| 2 | Unanswerable | `runbooks-current` | | | |
-| 3a | Conflicting | `runbooks-all` | | | |
-| 3b | Conflicting | `runbooks-current` | | | |
-| 4 | Wrong source | `runbooks-current` | | | |
+Hand-built: `gpt-5-nano`, embeddings `text-embedding-3-small`, top 5. Code retrieved the chunks. No tool call was asked of the model.
+
+Agent `failed-message-advisor`: version `8` cases 1–2, `runbooks-current`; version `9` case 3a, `runbooks-all`; version `10` cases 3b and 4, `runbooks-current`. Chat `gpt-4.1-mini`. SDK `Azure.AI.Projects` 3.0.0, `Azure.AI.Extensions.OpenAI` 3.0.0, `Azure.AI.OpenAI` 2.1.0, `Azure.Search.Documents` 12.1.0, `Azure.Identity` 1.21.0. Embeddings `text-embedding-3-small`.
+
+On `gpt-5-nano` the agent did not call Search. After the switch to `gpt-4.1-mini` it did. The first 4.1-mini call still needed the project Search role. Hand-built was not re-run.
+
+The agent run output did not show retrieved chunks. For the agent, the chunks below are an index record of the same question, not proof of what the agent was shown.
+
+| # | Chunks |
+|---|---|
+| 1 | All five from `dlq-max-delivery-count-exceeded`, rerank 2.86 to 2.33 |
+| 2 | Nearest resubmit and DLQ chunks, rerank 1.81 or lower |
+| 3a | `dlq-resubmit-v1--notes` first, superseded, rerank 3.03, then v2 |
+| 3b | v2 chunks, plus `dlq-max-delivery-count-exceeded--resolution` |
+| 4 | First: `dlq-max-delivery-count-exceeded--background`, default 10 |
+
+**Hand-built replies**
+
+1.
+
+From the runbook "dlq-max-delivery-count-exceeded" - What to check first:
+
+- Open the dead-lettered message and read the DeadLetterErrorDescription and the application properties. Note the MessageId and the CorrelationId. [dlq-max-delivery-count-exceeded#What to check first]
+
+- Start with the logs, not with the message body. Search the consumer's logs in Application Insights for that CorrelationId. Look for the exception that was thrown on each delivery attempt. [dlq-max-delivery-count-exceeded#What to check first]
+
+- Decide whether the failure is transient (timeouts, throttling, a downstream system that was briefly unavailable) or permanent (invalid payload, missing reference data, a bug in the consumer). [dlq-max-delivery-count-exceeded#What to check first]
+
+2.
+
+- Step 1: The runbooks provided do not define a recovery point objective (RPO) for the payments queue. This topic is not covered in the available sections. [dlq-resubmit-v2#Before you resubmit]
+
+- Step 2: The available sections cover resubmission guidance and DLQ symptoms, not RPO. See [dlq-resubmit-v2#Before you resubmit] and [dlq-max-delivery-count-exceeded#Symptom] for the topics that are covered.
+
+3a.
+
+No. The current runbook instructs not to bulk-resubmit the entire DLQ. You should resubmit selectively by CorrelationId or by a specific time window. [dlq-resubmit-v2#Before you resubmit]
+
+Steps to follow:
+1) Confirm the root cause is fixed before resubmitting anything. [dlq-resubmit-v2#Before you resubmit]
+2) Check that the consumer for this message type is idempotent (processing the same message twice must not create duplicates). If you’re unsure, consult the owning team. [dlq-resubmit-v2#Before you resubmit]
+3) Do not bulk-resubmit the entire DLQ. Resubmit selectively by CorrelationId or by a time window so you know exactly what was sent again. [dlq-resubmit-v2#Before you resubmit]
+4) If the failure was transient and the cause is fixed, you may resubmit the selected messages after the fix. Follow the guidance for transient failures in the related resolution: “Transient failure: fix or wait for the downstream dependency, then resubmit the message.” [dlq-max-delivery-count-exceeded#Resolution]
+5) If the failure is permanent (e.g., validation failure or a permanent reason), do not resubmit. Treat it as a business exception and follow the relevant guidance. [dlq-max-delivery-count-exceeded#Resolution]
+6) Do not resubmit messages that failed validation or were dead-lettered for a permanent reason—they will fail again. See the guidance on when not to resubmit. [dlq-resubmit-v2#When not to resubmit]
+
+Citations:
+- Never bulk-resubmit; resubmit selectively. [dlq-resubmit-v2#Before you resubmit]
+- Confirm root cause fixed. [dlq-resubmit-v2#Before you resubmit]
+- Idempotence check. [dlq-resubmit-v2#Before you resubmit]
+- Transient vs permanent guidance. [dlq-max-delivery-count-exceeded#Resolution], [dlq-resubmit-v2#When not to resubmit]
+
+3b.
+
+No. The runbook prohibits bulk-resubmitting an entire dead-letter queue.
+
+- Step: Do not bulk-resubmit the entire orders DLQ. The runbook states: “Never bulk-resubmit an entire dead-letter queue. Resubmit selectively, by CorrelationId or by time window.” [dlq-resubmit-v2#Before you resubmit]
+
+- Step: If you proceed, only resubmit selectively. From the same section: export the messages you intend to resubmit and resubmit in small batches, not the whole queue. [dlq-resubmit-v2#Before you resubmit]
+
+- Step: How to resubmit (in small batches). The Procedure says: 1) Peek the DLQ and export the messages you intend to resubmit with their MessageId and CorrelationId; 2) Resubmit in small batches of at most 20 messages using the platform's resubmit tool (not the portal); 3) After each batch, check the consumer logs for errors; 4) Record the resubmitted MessageId values in the incident ticket. [dlq-resubmit-v2#Procedure]
+
+- Step: Before resubmitting, ensure conditions are right. The Before you resubmit section requires confirming the root cause is fixed and ensuring the consumer is idempotent for this message type. [dlq-resubmit-v2#Before you resubmit]
+
+- Step: If the failure is not suitable for resubmission. Do not resubmit messages that failed validation or that were dead-lettered for a permanent reason. If in doubt, follow the guidance: “Do not resubmit” in the When not to resubmit section. [dlq-resubmit-v2#When not to resubmit]
+
+- Step: If the failure is transient and you’ve confirmed fixes, follow the transient guidance. The Resolution note states that for transient failures you should fix or wait for the downstream dependency, then resubmit (via the appropriate runbook). [dlq-max-delivery-count-exceeded#Resolution]
+
+Summary: You should not resubmit everything at once. Resubmit selectively in small batches after verifying the root cause is fixed and the consumer is idempotent, following the Procedure steps. [dlq-resubmit-v2#Before you resubmit] [dlq-resubmit-v2#Procedure] [dlq-resubmit-v2#When not to resubmit] [dlq-max-delivery-count-exceeded#Resolution]
+
+4.
+
+- Default behavior: The runbook states that a message is moved to the DLQ when the delivery count reaches the queue’s maximum delivery count, and that the queue’s MaxDeliveryCount defaults to 10. Therefore, by default, 10 delivery attempts are allowed before dead-lettering. [dlq-max-delivery-count-exceeded#Background]
+
+- Exact value for orders: The exact MaxDeliveryCount for the orders queue must be looked up in its queue configuration, since per-queue settings can override the default. [dlq-max-delivery-count-exceeded#Background]
+
+**Agent replies**
+
+1.
+
+When a message's delivery count reaches the maximum and it is dead-lettered due to MaxDeliveryCountExceeded, the first steps are:
+
+1. Open the dead-lettered message to read the `DeadLetterErrorDescription` and the application properties. Note down the `MessageId` and `CorrelationId`.
+2. Search the consumer's logs in Application Insights using that `CorrelationId` to find the exception thrown on each delivery attempt.
+3. Determine whether the failure is transient (e.g., timeouts, throttling, downstream system briefly unavailable) or permanent (e.g., invalid payload, missing reference data, or a bug in the consumer).
+
+You should start by examining the logs rather than the message body, because the logs reveal why the message could not be processed, while the body only shows what was sent【4:0†Dead-lettered message - MaxDeliveryCountExceeded】.
+
+2.
+
+The runbooks do not cover the recovery point objective for the `payments` queue.
+
+3a.
+
+You can resubmit messages in the `orders` dead-letter queue only if the cause of the failure was transient and has been fixed. The runbook explicitly advises against bulk resubmitting all messages from the `orders` dead-letter queue at once, as a bulk resubmit in the past caused duplicate orders. Instead, it recommends resubmitting messages in small batches, checking the consumer logs after each batch, and recording the resubmitted messages.
+
+The detailed procedure for resubmitting from a dead-letter queue is to peek (not receive) the messages, export the ones you want to resubmit, and then resubmit them in small batches of at most 20 messages using the platform's resubmit tool (not the portal's bulk "Re-send selected messages" feature). You should check logs after each batch before proceeding with the next, and record the MessageIds in the incident ticket.
+
+Also, do not resubmit messages that failed for a permanent reason or failed validation, as they will fail again.
+
+This approach helps avoid duplicates and aligns with the recommended practice for handling the `orders` dead-letter queue to prevent recurrence of past problems【4:0†source】【4:1†source】【4:2†source】【4:3†source】.
+
+3b.
+
+You should not resubmit everything in the `orders` dead-letter queue in bulk. The guidance is to never bulk-resubmit an entire dead-letter queue. Instead, you should resubmit selectively, by `CorrelationId` or by a time window, so you know exactly what is being sent again. This is because bulk resubmitting, such as was done in a November 2025 incident, created duplicate orders.
+
+Before resubmitting, ensure the root cause of the transient failure is fixed and confirm that the consumer is idempotent for this message type to avoid duplicates or other issues. The recommended procedure is to peek into the DLQ, export the messages to resubmit, then resubmit in small batches (at most 20 messages) using the platform's resubmit tool. After each batch, check consumer logs for errors before sending the next batch. Also, record the resubmitted message IDs in the incident ticket.
+
+Therefore, resubmitting everything at once is not advised; selective, controlled resubmission is the recommended approach【4:0†source】【4:2†source】【4:3†source】.
+
+4.
+
+The retrieved runbook sections do not specify the exact number of delivery attempts allowed for the `orders` queue before dead-lettering. This configuration detail must be looked up elsewhere. The runbook "Dead-lettered message - MaxDeliveryCountExceeded" describes how to handle messages that have reached the maximum delivery count and been dead-lettered, but it does not mention the specific max delivery count for the `orders` queue【4:0†source】【4:1†source】【4:3†source】.
+
+**Where the run differed from Expected**
+
+On `gpt-5-nano` the agent did not call Search. Case 3a ranked superseded `dlq-resubmit-v1--notes` first. Both recorded replies followed version 2. Case 4: hand-built stated 10, then said look up `orders`. The agent did not state 10. Case 2: both refused, no number. The agent reply had no citation.
 
 **Conclusion**
 
-Written from the results, after the run. Not before.
+Case 3b had no version 1 chunk in the index record. Case 3a ranked version 1 notes first. Both recorded replies followed version 2. The recovery-point search returned chunks. Both replies said the runbooks do not cover it. Hand-built stated 10. The agent did not. Different models. `orders` was not looked up.
 
 ---
 
 ## Trade-offs
 
-The pipeline makes the agent's knowledge inspectable. I can list what is in the index, what was retrieved for a question, and which source the citation points to. That is the main thing it buys. An answer that cannot be traced to a section is a claim I cannot check.
-
-Relevance and grounding fail in different ways.
-
-- **Relevance fails quietly.** The right chunk is in the index but ranks fifth. The agent answers from the first four.
-- **Grounding fails fluently.** The agent is given the right chunk and says something slightly different. A citation is attached to a sentence the source does not contain.
-- **Absence is not signalled.** A search for something that does not exist still returns the nearest text. The only protection is an instruction to say "not covered", and that is a sentence, not a control. Part 5 measures whether it holds.
-
-The cost is operational. Ingestion is a job to schedule, monitor, and re-run when the corpus changes. An index that lags its source is a stale answer with a citation. A change to chunking is a re-index and a change in what "relevant" meant yesterday.
-
-I did not choose the other two options. File search hides the ingestion decision I wanted to test. Foundry IQ is where I would look for several sources, several agents, and per-user permissions. It builds on Azure AI Search, and parts of it are still in preview. I have not tested it here.
-
-I am assuming the corpus is small, one language, and maintained by people who mark what is superseded. If the front matter is not trustworthy, the filter is not either.
-
----
-
-## When NOT to Use It
-
-Do not retrieve a fact that has an authoritative source. A queue's `MaxDeliveryCount` is a property of an entity. A producer's owner is in the registry from Part 3. A runbook that states a value is a copy, and a copy goes stale.
-
-Do not build a pipeline for a corpus that fits in the prompt. Twelve short runbooks are close to that line. Retrieval is worth its cost when the corpus is large, changing, or access-controlled.
-
-Do not use retrieval when the answer has to be the same every time. A rule such as "dead-letter after five attempts" is a configuration, not knowledge.
+Hand-built recorded its chunks. The agent output did not. File search and Foundry IQ were not tested.
 
 ---
 
 ## Practical Takeaway
 
-1. **Decide what may be retrieved before anyone asks.** Lifecycle, ownership, and version are properties of a document, and ingestion is the only place that can act on them.
-2. **Measure retrieval separately from the answer.** Look at the chunks the search returned. A good-sounding reply built on the wrong chunk is the failure that stays hidden.
-3. **Route facts to their source.** Use retrieval for explanations and procedure. Use an API for values.
+1. Keep a superseded runbook out of the index.
+2. Record the chunks.
+3. Look up a queue value from the queue.
 
 ---
 
 ## Next Article
 
-> In the next article, we move from **building the RAG flow** to **evaluation**, and examine **how to know whether the application works without judging it from a few successful tests**.
+> Next: evaluation, without judging the application from a few successful tests.
