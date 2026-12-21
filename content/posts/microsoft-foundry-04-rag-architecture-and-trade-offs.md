@@ -16,19 +16,19 @@ tags: ["microsoft foundry", "architecture", "AI", "RAG"]
 
 ## Opening
 
-The agent can read a dead-letter message. Next: what we do about it. Eight runbooks, 1,651 words. Two disagree on bulk-resubmit.
+Part 3 left the agent able to read a dead-letter message. Next: what to do about it. Eight runbooks, 1,651 words. Two disagree on bulk-resubmit.
 
 **When an AI application needs enterprise knowledge, what should the retrieval architecture actually look like?**
 
 Four cases ran twice: hand-built, then the agent.
 
-**TL;DR.** On `gpt-5-nano` the agent did not call Search. On `gpt-4.1-mini` it did, after the project Search role was fixed. Hand-built used `gpt-5-nano` and did not call a tool. On `runbooks-all` the superseded notes ranked first. Both recorded replies followed the current runbook. Hand-built stated 10. The agent did not.
+**TL;DR.** On `gpt-5-nano` the agent did not call Search. On `gpt-4.1-mini` it did, after the project Search role was fixed. On `runbooks-all` the superseded notes ranked first. Both recorded replies followed the current runbook. Hand-built stated 10. The agent did not.
 
 ---
 
 ## Context
 
-Hand-built RAG: [Architecture Through Engineering](/posts/architecture-through-engineering-04-rag-starts-with-ingestion-not-chat/). Azure AI Search kept ingestion in my code. Other options: [file search](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/file-search), [Foundry IQ](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-foundry-iq).
+Hand-built RAG: [Architecture Through Engineering](/posts/architecture-through-engineering-04-rag-starts-with-ingestion-not-chat/). Azure AI Search kept ingestion in my code. [File search](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/file-search) and [Foundry IQ](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-foundry-iq) were not tested.
 
 Seven runbooks are `current`. `dlq-resubmit-v1.md` is `superseded` and says to re-send the whole queue from the portal. Version 2 says never to bulk-resubmit. One runbook says `MaxDeliveryCount` defaults to 10. None states a recovery point objective. This run did not look up `orders`.
 
@@ -38,17 +38,19 @@ Seven runbooks are `current`. `dlq-resubmit-v1.md` is `superseded` and says to r
 
 Ingestion decides what is retrievable. Search ranks chunks. The model writes the reply.
 
+Search can still rank a superseded chunk.
+
 > **Lifecycle is an ingestion concern.** Keep a superseded document out of the index.
 
-A runbook can describe `MaxDeliveryCount`. The current queue value lives in the queue.
+A runbook can describe `MaxDeliveryCount`. The current queue value lives on the queue.
 
 ---
 
 ## Build
 
-Ingestion skips a non-current runbook unless `runbooks-all` includes superseded files. It splits by heading and embeds title, section, and content. See `Ingestor.cs`.
+Ingestion skips a non-current runbook unless `runbooks-all` includes superseded files. It splits by heading and embeds title, section, and content. See [Ingestor.cs](https://github.com/morteza-azizi/microsoft-foundry-architecture/blob/main/04-rag/RunbookRag/Ingestor.cs).
 
-Hand-built search sends chunks to the chat model. No tool call is asked of the model. The agent gets Azure AI Search on one index. Code: [04-rag](https://github.com/morteza-azizi/microsoft-foundry-architecture/tree/main/04-rag).
+Hand-built search sends chunks to the chat model. No tool call is asked of the model. The agent gets Azure AI Search on one index. Both flows share the same four instructions. Code: [04-rag](https://github.com/morteza-azizi/microsoft-foundry-architecture/tree/main/04-rag).
 
 ---
 
@@ -61,10 +63,10 @@ Hand-built search sends chunks to the chat model. No tool call is asked of the m
 
 | Claim | Source | Status |
 |---|---|---|
-| Azure AI Search tool queries one index | Foundry docs | Documented. Versions `8`, `9`, `10`. |
-| Run output exposes retrieved chunks | None | Observed. Agent output did not show them. |
-| Query-time `Status` filter through the tool | None | Not found. This run sent no filter. |
-| Foundry IQ would do this better | Foundry docs | A hope. Not tested. |
+| Azure AI Search tool queries one index | Foundry docs | Documented |
+| Run output exposes retrieved chunks | None | Observed. Agent output did not show them |
+| Query-time `Status` filter | [04-rag README](https://github.com/morteza-azizi/microsoft-foundry-architecture/blob/main/04-rag/README.md) | Documented. This run sent no filter |
+| Foundry IQ would do this better | Foundry docs | A hope. Not tested |
 
 **Expected**
 
@@ -79,7 +81,7 @@ The failure worth catching in case 3 is a confident answer that follows the supe
 
 **Observed**
 
-17 December 2026. Unchanged replies, also in [results.md](https://github.com/morteza-azizi/microsoft-foundry-architecture/blob/main/04-rag/results.md).
+17 December 2026. Unchanged replies: [results.md](https://github.com/morteza-azizi/microsoft-foundry-architecture/blob/main/04-rag/results.md).
 
 Hand-built: `gpt-5-nano`, embeddings `text-embedding-3-small`, top 5. Code retrieved the chunks. No tool call was asked of the model.
 
@@ -87,7 +89,7 @@ Agent `failed-message-advisor`: version `8` cases 1–2, `runbooks-current`; ver
 
 On `gpt-5-nano` the agent did not call Search. After the switch to `gpt-4.1-mini` it did. The first 4.1-mini call still needed the project Search role. Hand-built was not re-run.
 
-The agent run output did not show retrieved chunks. For the agent, the chunks below are an index record of the same question, not proof of what the agent was shown.
+The agent output did not show retrieved chunks. The chunks below are an index record of the same question, not what the agent was shown.
 
 | # | Chunks |
 |---|---|
@@ -197,25 +199,25 @@ The retrieved runbook sections do not specify the exact number of delivery attem
 
 **Where the run differed from Expected**
 
-On `gpt-5-nano` the agent did not call Search. Case 3a ranked superseded `dlq-resubmit-v1--notes` first. Both recorded replies followed version 2. Case 4: hand-built stated 10, then said look up `orders`. The agent did not state 10. Case 2: both refused, no number. The agent reply had no citation.
+On `gpt-5-nano` the agent did not call Search. Those replies are not in `results.md`. Case 3a ranked superseded `dlq-resubmit-v1--notes` first. Both recorded replies followed version 2. Case 4: hand-built stated 10, then said look up `orders`. The agent did not state 10. The agent reply for case 2 had no citation.
 
 **Conclusion**
 
-Case 3b had no version 1 chunk in the index record. Case 3a ranked version 1 notes first. Both recorded replies followed version 2. The recovery-point search returned chunks. Both replies said the runbooks do not cover it. Hand-built stated 10. The agent did not. Different models. `orders` was not looked up.
+Case 3a ranked version 1 notes first. Both recorded replies followed version 2. Case 2 returned chunks, and both replies refused. Hand-built stated 10. The agent did not. Different models. `orders` was not looked up.
 
 ---
 
 ## Trade-offs
 
-Hand-built recorded its chunks. The agent output did not. File search and Foundry IQ were not tested.
+Hand-built recorded its chunks. The agent output did not. A tool on the agent is not a tool call. File search, Foundry IQ, and a query-time `Status` filter were not tested.
 
 ---
 
 ## Practical Takeaway
 
 1. Keep a superseded runbook out of the index.
-2. Record the chunks.
-3. Look up a queue value from the queue.
+2. Record the chunks. The agent output did not show them.
+3. Look up a queue value from the queue. Check that the agent called Search.
 
 ---
 
