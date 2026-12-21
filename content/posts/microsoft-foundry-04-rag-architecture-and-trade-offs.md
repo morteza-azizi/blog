@@ -20,7 +20,7 @@ tags: ["microsoft foundry", "architecture", "AI", "RAG"]
 
 The agent can now read a dead-letter message and look up its producer. It still cannot answer the question an engineer asks next: what do we do about this?
 
-That answer is in a runbook. We have twelve of them in markdown, written over several years by people who have since moved teams. Two of them disagree about whether it is safe to bulk-resubmit a dead-letter queue.
+That answer is in a runbook. We have eight of them in markdown, written over several years by people who have since moved teams. Two of them disagree about whether it is safe to bulk-resubmit a dead-letter queue.
 
 **When an AI application needs enterprise knowledge, what should the retrieval architecture actually look like?**
 
@@ -50,7 +50,7 @@ I chose the Azure AI Search tool for this article. Not because it is the best of
 
 Assumptions:
 
-- The corpus is twelve markdown runbooks, about 40 pages in total. Each has front matter with `status` (`current` or `superseded`), `version`, and `owner`.
+- The corpus is eight markdown runbooks, about six pages in total. Each has front matter with `status` (`current` or `superseded`), `version`, and `owner`.
 - Two runbooks cover the same procedure: `dlq-resubmit-v1.md` and `dlq-resubmit-v2.md`. Version 1 says to resubmit the whole queue from the portal. Version 2, written after an incident, says to check that a resubmit is safe to repeat, and never to bulk-resubmit. Version 1 is marked `superseded`.
 - One runbook says: "A queue's `MaxDeliveryCount` defaults to 10." The real `orders` queue is set to 5.
 - The corpus has no information about recovery objectives for any queue.
@@ -94,35 +94,38 @@ The dotted line in the diagram is the second decision. `MaxDeliveryCount` is a n
 The ingestion job reads each runbook, drops anything that is not current, splits by heading, and writes the chunks to the index.
 
 ```csharp
-foreach (var doc in runbooks)
+foreach (var runbook in Runbook.LoadAll(corpusPath))
 {
-    if (doc.Status != "current")
+    if (!runbook.IsCurrent && !includeSuperseded)
     {
-        log.LogInformation("Skipping {Doc}: status {Status}", doc.Id, doc.Status);
+        Console.WriteLine($"skip {runbook.Id} (status: {runbook.Status})");
         continue;
     }
 
-    foreach (var (section, text) in MarkdownSections.Split(doc.Body))
+    foreach (var chunk in Chunker.SplitByHeading(runbook))
     {
-        var chunk = new RunbookChunk
+        var vector = await clients.EmbedAsync($"{chunk.Title}\n{chunk.Section}\n{chunk.Content}");
+        docs.Add(new SearchDoc
         {
-            Id = $"{doc.Id}:{section.Slug}",
-            DocId = doc.Id,
-            Title = doc.Title,
-            Section = section.Heading,
-            Version = doc.Version,
-            Status = doc.Status,
-            Content = text,
-            ContentVector = await embedder.EmbedAsync(text)
-        };
-        await index.UploadAsync(chunk);
+            Id = chunk.Id,          // "{docId}--{section-slug}": a search key allows no ':'
+            DocId = chunk.DocId,
+            Title = chunk.Title,
+            Section = chunk.Section,
+            Status = runbook.Status,
+            Version = runbook.Version,
+            Url = runbook.Url,
+            Content = chunk.Content,
+            ContentVector = vector
+        });
     }
 }
+
+await searchClient.UploadDocumentsAsync(docs);
 ```
 
-The index has `Id`, `DocId`, `Title`, `Section`, `Version`, `Status`, `Content`, and `ContentVector`. `Title`, `Section`, and `Version` are there for the citation. `Status` is there as a safety net, and as a way for a test to see what the filter did.
+The index has `Id`, `DocId`, `Title`, `Section`, `Version`, `Status`, `Url`, `Content`, and `ContentVector`. `Title`, `Section`, `Version`, and `Url` are there for the citation; the Azure AI Search tool builds its citation links from `Url`. `Status` is there as a safety net, and as a way for a test to see what the filter did.
 
-I split by heading, not by token count. A fixed window would cut through a cause, a check, or an action. I did not tune the cut.
+I split by heading, not by token count. A fixed window would cut through a cause, a check, or an action. I did not tune the cut. I do embed the title and section with the text, so a chunk that says "check the logs" still knows which failure it belongs to.
 
 The agent gets the Azure AI Search tool pointed at the `runbooks-current` index. Its instructions gain four lines:
 
@@ -132,6 +135,8 @@ Cite the runbook title and section for every step you give.
 If the retrieved sections do not answer the question, say that the runbooks do not cover it.
 Do not state a queue's configuration from a runbook. Say it must be looked up.
 ```
+
+The tool needs one more line, which tells the agent how to render citations. It is plumbing, not a rule, so I leave it out here.
 
 For the experiment I need a contrast. A second index, `runbooks-all`, is built with the status check removed. It contains both resubmit runbooks.
 
@@ -157,7 +162,7 @@ Some of what this experiment depends on is platform behaviour I have not seen. I
 |---|---|---|
 | The Azure AI Search tool queries one existing index | Foundry documentation | Documented |
 | The run output exposes the retrieved chunks, with ids and scores | None | Not found. If the run does not show them, I query the index and record what it returns. That is a record of the search, not of what the agent was shown |
-| A query-time filter on `Status` can be applied through the tool | None | Not found. If it cannot, ingestion is the only place lifecycle can be enforced. That is the point of case 3 |
+| A query-time filter on `Status` can be applied through the tool | [Azure AI Search tool](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/ai-search) | Documented. The tool takes a filter per index. So lifecycle can also be enforced at query time, but only by an agent whose tool definition carries the filter. The ingestion filter protects every consumer of the index. That is the point of case 3 |
 | Foundry IQ would handle this better | Foundry documentation describes the capabilities | A hope |
 
 **Expected**
@@ -211,7 +216,7 @@ I am assuming the corpus is small, one language, and maintained by people who ma
 
 Do not retrieve a fact that has an authoritative source. A queue's `MaxDeliveryCount` is a property of an entity. A producer's owner is in the registry from Part 3. A runbook that states a value is a copy, and a copy goes stale.
 
-Do not build a pipeline for a corpus that fits in the prompt. Twelve short runbooks are close to that line. Retrieval is worth its cost when the corpus is large, changing, or access-controlled.
+Do not build a pipeline for a corpus that fits in the prompt. Eight short runbooks are close to that line. Retrieval is worth its cost when the corpus is large, changing, or access-controlled.
 
 Do not use retrieval when the answer has to be the same every time. A rule such as "dead-letter after five attempts" is a configuration, not knowledge.
 
