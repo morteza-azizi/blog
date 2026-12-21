@@ -2,7 +2,7 @@
 title: "RAG in Microsoft Foundry: Architecture and Trade-offs"
 description: "What retrieval architecture should look like when a Foundry application needs enterprise knowledge."
 date: 2026-12-21
-draft: true
+draft: false
 categories:
   - Foundry
 series:
