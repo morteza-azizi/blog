@@ -63,6 +63,7 @@ Several earlier parts rest on platform behaviour that was documented, reported, 
 | 3 | A `null` or missing field is reported as unknown, not filled in | Case 3 | Not run yet | Unresolved |
 | 4 | Retrieved chunks are visible in the run output, and lifecycle can only be enforced at ingestion | Chunk records, `runbooks-all` against `runbooks-current` | Not run yet | Unresolved |
 | 5 | Evaluators can score the tool calls the harness records, including failed ones | The evaluation run, with Part 8's fixtures | Not run yet | Unresolved |
+| 5 | Scaled evaluators return 1 to 5 and a pass or fail from a threshold | The evaluation run, threshold 3 | Task Adherence returned 0 or 1 with threshold 3, not the documented 1 to 5 scale. | Contradicted |
 | 6 | Existing MCP tools and OpenAPI tools go around the AI Gateway, and the limits return `429` and `403` | Cases 1 to 4 | Not run yet | Unresolved |
 | 7 | A catalogue change does not reach an agent that was wired earlier | Case 5 | Not run yet | Unresolved |
 | 8 | A failed MCP call reaches the agent (outcome A) or fails the whole response (outcome B), and the choice may depend on how the server reports it | F3 and F6, both ways | Not run yet | Unresolved |
